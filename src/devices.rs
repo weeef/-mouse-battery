@@ -18,6 +18,11 @@
 //!   * 0x03 status -> byte 6: 1 = mouse connected, 0 = off / out of range
 //!   * 0x04 power  -> byte 6 battery %, byte 7 = 1 on the cable
 //!   * PIDs: 0xF508 1 kHz dongle, 0xF509 4 kHz dongle, 0xF507 cable
+//!
+//! Glorious (Series One PRO, Model O / D / O- / D- Wireless, Model O 2, Model D 2 PRO), VID 0x258A
+//! (Sinowealth, shared with other brands) - same request and reply as WLmouse:
+//!   * reply byte 1 = 0xA0 while the mouse is waking up (ask again), 0xA1 with a reading
+//!   * known PIDs from BatteryHub's device list; 0x2011-0x2014 and 0x201A are the cable
 
 use hidapi::HidApi;
 use std::ffi::CString;
@@ -396,6 +401,102 @@ fn read_pulsar(api: &HidApi) -> Vec<Reading> {
     vec![Reading { key: "pulsar", name: name.into(), level: None, charging: false }]
 }
 
+// ------------------------------------------------------------------ Glorious (Sinowealth)
+
+const GLORIOUS_VID: u16 = 0x258A;
+
+fn glorious_known_name(pid: u16) -> Option<&'static str> {
+    match pid {
+        0x2022 | 0x2011 => Some("Glorious Model O Wireless"),
+        0x2023 | 0x2012 => Some("Glorious Model D Wireless"),
+        0x2024 | 0x2013 => Some("Glorious Model O- Wireless"),
+        0x2025 | 0x2014 => Some("Glorious Model D- Wireless"),
+        0x2033 => Some("Glorious Model O 2 Wireless"),
+        0x2034 | 0x2036 | 0x201A => Some("Glorious Model D 2 PRO"),
+        0x2031 => Some("Glorious Series One PRO Wireless"),
+        _ => None,
+    }
+}
+
+fn glorious_cable(pid: u16) -> bool {
+    matches!(pid, 0x2011 | 0x2012 | 0x2013 | 0x2014 | 0x201A)
+}
+
+fn glorious_name(pid: u16, product: &str) -> String {
+    if let Some(name) = glorious_known_name(pid) {
+        return name.to_string();
+    }
+    let mut name = product.to_string();
+    for junk in [" Receiver", " Dongle", " 2.4G"] {
+        if let Some(i) = name.to_lowercase().find(&junk.to_lowercase()) {
+            name.replace_range(i..i + junk.len(), "");
+        }
+    }
+    let name = name.trim();
+    if name.is_empty() || name.eq_ignore_ascii_case("wireless") {
+        "Glorious mouse".to_string()
+    } else if name.to_lowercase().contains("glorious") {
+        name.to_string()
+    } else {
+        format!("Glorious {name}")
+    }
+}
+
+fn read_glorious(api: &HidApi) -> Vec<Reading> {
+    let infos = enumerate(api, GLORIOUS_VID);
+    let mut pids: Vec<u16> = Vec::new();
+    for d in &infos {
+        if !pids.contains(&d.pid) {
+            pids.push(d.pid);
+        }
+    }
+    // the receiver and the cable can both be plugged in; prefer the charging reading
+    let mut best: Option<(u8, bool, String)> = None;
+    let mut fallback_name = None;
+    for pid in pids {
+        let ifaces: Vec<&Info> = infos.iter().filter(|d| d.pid == pid).collect();
+        // vendor collections first; the battery reply lives on one of them
+        let mut order: Vec<&Info> = ifaces.iter().copied().filter(|d| d.usage_page >= 0xFF00).collect();
+        order.sort_by_key(|d| (d.usage_page != 0xFFFF, d.usage != 0));
+        if order.is_empty() {
+            // no vendor page reported: try the non-keyboard, non-mouse collections
+            order = ifaces.iter().copied().filter(|d| !(d.usage_page == 1 && matches!(d.usage, 2 | 6))).collect();
+        }
+        let mut result = None;
+        for d in &order {
+            dlog!("  asking {pid:04x} usage={:04x}:{:04x}", d.usage_page, d.usage);
+            // a sleeping mouse first answers 0xA0 (waking up): ask a second time
+            result = wl_query(api, &d.path).or_else(|| {
+                sleep(Duration::from_millis(400));
+                wl_query(api, &d.path)
+            });
+            if result.is_some() {
+                break;
+            }
+        }
+        // only call it a Glorious mouse if it speaks the protocol, or is a known model:
+        // 258A is shared with other brands' keyboards
+        let known = glorious_known_name(pid).is_some();
+        if result.is_none() && !known {
+            continue;
+        }
+        let name = glorious_name(pid, &ifaces[0].product);
+        fallback_name.get_or_insert_with(|| name.clone());
+        if let Some((level, charging)) = result {
+            let charging = charging || glorious_cable(pid);
+            let level = level.max(1);
+            if best.as_ref().map_or(true, |b| charging && !b.1) {
+                best = Some((level, charging, name));
+            }
+        }
+    }
+    match (best, fallback_name) {
+        (Some((level, charging, name)), _) => vec![Reading { key: "glorious", name, level: Some(level), charging }],
+        (None, Some(name)) => vec![Reading { key: "glorious", name, level: None, charging: false }],
+        (None, None) => vec![],
+    }
+}
+
 // ------------------------------------------------------------------ all mice
 
 pub fn read_all(api: &mut HidApi) -> Vec<Reading> {
@@ -405,6 +506,7 @@ pub fn read_all(api: &mut HidApi) -> Vec<Reading> {
     let mut readings = read_wlmouse(api);
     readings.extend(read_attack_shark(api));
     readings.extend(read_pulsar(api));
+    readings.extend(read_glorious(api));
     readings
 }
 
@@ -427,6 +529,18 @@ mod tests {
         assert_eq!(wl_parse_feature(&[0xA1, 0, 2, 2, 0, 0x83, 1, 93]), Some((93, true)));
         assert_eq!(wl_parse_heartbeat(&[0x03, 0x00, 80, 0]), Some((80, false)));
         assert_eq!(wl_name(0x1234, "WLMOUSE Foo 8K Receiver"), "Foo");
+    }
+
+    #[test]
+    fn glorious() {
+        // waking-up reply (0xA0) is not a reading; 0xA1 is
+        assert_eq!(wl_parse_feature(&[0x00, 0xA0, 0, 2, 2, 0, 0x83, 0, 0, 0]), None);
+        assert_eq!(wl_parse_feature(&[0x00, 0xA1, 0, 2, 2, 0, 0x83, 1, 57, 0]), Some((57, true)));
+        assert_eq!(glorious_name(0x2022, "x"), "Glorious Model O Wireless");
+        assert_eq!(glorious_name(0x2031, "x"), "Glorious Series One PRO Wireless");
+        assert_eq!(glorious_name(0x2099, "Model I 2 Wireless Receiver"), "Glorious Model I 2 Wireless");
+        assert_eq!(glorious_name(0x2099, "Glorious Model X"), "Glorious Model X");
+        assert!(glorious_cable(0x2011) && !glorious_cable(0x2022));
     }
 
     #[test]

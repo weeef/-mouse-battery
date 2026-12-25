@@ -801,6 +801,7 @@ fn key_name(key: &str) -> String {
     match key {
         "wlmouse" => "WLmouse".into(),
         "attackshark" => "Attack Shark X3".into(),
+        "glorious" => "Glorious mouse".into(),
         "pulsar" => "Pulsar".into(),
         k => k.into(),
     }

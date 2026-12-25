@@ -36,6 +36,8 @@ rebuilt in Rust around this app's own mouse readers.
 | WLmouse Beast X / Beast X Max | `36A7:A887` / `36A7:A880` | Same protocol, untested |
 | Attack Shark X3 | `1D57:FA60` (dongle), `1D57:FA61` (cable) | Community protocol, untested |
 | Pulsar X2H (also X2 V2 / X2A) | `3554:F508` / `3554:F509` (dongle), `3554:F507` (cable) | Receiver tested, battery reply untested |
+| Glorious Series One PRO Wireless | `258A:2031` | Tested |
+| Glorious Model O / D / O- / D- Wireless, Model O 2, Model D 2 PRO | `258A:2022`-`2025`, `2033`, `2034`, `2036` (receiver), `2011`-`2014`, `201A` (cable) | Same protocol, untested |
 
 The Attack Shark only reports its battery while it is awake (about every 2-4 seconds), so
 move the mouse if it shows `--%`. Its level comes in 10% steps. While it charges on the
@@ -129,5 +131,6 @@ Settings (style, alerts, refresh interval, position, hidden mice) live in `%APPD
 Protocol details come from community reverse engineering:
 - WLmouse: HaloBattery (MIT)
 - Pulsar: the Linux kernel `hid-pulsar` driver
+- Glorious: model list from [BatteryHub](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor)
 - Attack Shark X3: [x3ctl](https://github.com/Elektrik1/x3ctl) and
   [attack-shark-mac-battery](https://github.com/renato-minuar/attack-shark-mac-battery)
