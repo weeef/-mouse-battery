@@ -1,0 +1,50 @@
+# Publishes a GitHub release when a version tag (v1.2.3) is pushed:
+# builds MouseBattery.exe from source, runs the tests and attaches the exe,
+# which is what the in-app updater downloads.
+#
+#   git tag -a v2.3.0 -F notes.md   # the tag message becomes the release notes
+#   git push origin v2.3.0
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check the tag matches Cargo.toml
+        shell: bash
+        run: |
+          want="${GITHUB_REF_NAME#v}"
+          have=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [ "$want" != "$have" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match Cargo.toml version $have" >&2
+            exit 1
+          fi
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Test
+        run: cargo test --release --locked
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          gh release create "$GITHUB_REF_NAME" target/release/MouseBattery.exe \
+            --title "Mouse Battery ${GITHUB_REF_NAME#v}" \
+            --notes-from-tag \
+            --verify-tag

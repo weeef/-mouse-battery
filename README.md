@@ -75,9 +75,19 @@ restarts itself. **Check for updates** in the same menu checks right away.
 
 To publish an update:
 
-1. Bump `version` in `Cargo.toml` (for example `2.1.0` -> `2.2.0`) and run `build_exe.bat`.
-2. Create a GitHub release tagged `v2.2.0` and attach `dist\MouseBattery.exe` under
-   exactly that name. Releases marked as drafts or pre-releases are ignored.
+1. Bump `version` in `Cargo.toml` (for example `2.2.0` -> `2.3.0`), build once so
+   `Cargo.lock` follows, and commit.
+2. Tag it with the release notes as the tag message and push the tag:
+
+   ```
+   git tag -a v2.3.0 -F notes.md
+   git push origin v2.3.0
+   ```
+
+   The [Release workflow](.github/workflows/release.yml) builds `MouseBattery.exe` on GitHub,
+   runs the tests and publishes the release with the exe attached. It refuses a tag that does
+   not match the `Cargo.toml` version. Releases marked as drafts or pre-releases are ignored
+   by the updater.
 
 The exe has to sit in a folder you can write to (not `Program Files`) for the swap to work.
 
