@@ -1,6 +1,6 @@
 [package]
 name = "mouse-battery"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2021"
 description = "Wireless mouse battery level on the Windows taskbar"
 publish = false
