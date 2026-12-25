@@ -4,17 +4,29 @@ Shows your wireless gaming mouse's battery level right on the Windows taskbar, i
 same thin outline style as the Windows 11 tray icons:
 
 ```
-🖱 93%
+🖱 93%   🖱 15%   🖱 64%⚡   🖱 100%✓
 ```
 
-- White normally, **red** at 15% or below (with a notification), **blue** while charging
-  (notification at 100%), **grey** while the mouse is asleep (last known value).
+The look and behaviour follow [BatteryHub](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor),
+rebuilt in Rust around this app's own mouse readers.
+
+- **Colours:** normal text on a dark or light taskbar, a **red** number when low, a **blue ⚡**
+  while charging, a **green ✓** when fully charged and still plugged in, and **dimmed** text
+  (last known value) while the mouse is asleep.
+- **Battery style:** *Icon* (mouse outline + percentage), *Compact* (percentage only) or
+  *Ring* (a ring that fills with the level). An optional **level bar** can go under each percentage.
+- **Hover card:** hover the widget for each mouse's name, level, state and estimated time left.
+- **Battery history:** click a mouse for a 24 hours / 7 days / 30 days chart, with charging
+  shown in green and the low-battery threshold as a dashed line. History is kept for 31 days in
+  `%LOCALAPPDATA%\MouseBattery\battery_history.tsv`, and the **time to empty** is estimated from it.
+- **Alerts:** a low-battery notification at 20% (choose 5-40% or off), follow-ups at 10% and 5%,
+  and an optional "fully charged" notification.
 - The Beast X family reports 100% as soon as the cable goes in, so while charging the level
   is estimated from the last unplugged reading (about 90 minutes for a full charge).
-- Several supported mice plugged in at once are shown side by side.
+- Several supported mice plugged in at once are shown side by side, and any of them can be hidden.
 - Hides itself while a fullscreen game or video is in front.
-- A small tray icon is kept for the menu and notifications.
-- A single ~0.5 MB native exe written in Rust; no runtime to install. Only one copy runs at a time.
+- A small tray icon is kept for notifications; click it for history, right-click for the menu.
+- A single ~0.7 MB native exe written in Rust; no runtime to install. Only one copy runs at a time.
 
 ## Supported mice
 
@@ -32,9 +44,25 @@ cable the dongle goes quiet, so the last level is shown in blue.
 ## Use
 
 1. Run `MouseBattery.exe`.
-2. The widget appears on the taskbar next to the tray icons. **Drag** it to move it,
-   **double-click** to refresh, **right-click** for the menu.
-3. Right-click it (or the tray icon) and tick **Start with Windows**.
+2. The widget appears on the taskbar next to the tray icons. **Hover** for details,
+   **click** a mouse for its battery history, **drag** to move it, **right-click** for the menu.
+3. Right-click it (or the tray icon) and tick **Settings > Start with Windows**.
+
+The right-click menu lists each mouse with its level (submenu: *Battery history...*,
+*Show on taskbar*), then *Refresh now*, *Settings* (battery style, level bar, dim sleeping mice,
+low-battery alert, notify when fully charged, refresh interval, show on taskbar, start with
+Windows, reset position, open history folder) and *Exit*.
+
+### Command line
+
+```
+MouseBattery.exe --list    one line per mouse
+MouseBattery.exe --json    machine-readable
+MouseBattery.exe --text    one line such as "🖱 93%", for status bars
+MouseBattery.exe --debug   receivers and raw reports
+```
+
+While the app runs it also keeps `%LOCALAPPDATA%\MouseBattery\status.json` up to date.
 
 ## Updating
 
@@ -63,7 +91,8 @@ cargo build --release
 ```
 
 The exe is `target\release\MouseBattery.exe`; `build_exe.bat` also copies it to `dist\`.
-Run the parser tests with `cargo test`.
+Run the tests with `cargo test`. To look at the drawing without running the app, set
+`PREVIEW_DIR` to a folder and run `cargo test preview -- --ignored`; it writes BMP previews there.
 
 ## Not working?
 
@@ -81,18 +110,19 @@ Each mouse family is a reader function in [`src/devices.rs`](src/devices.rs) tha
 
 ```
 src/
-  main.rs        entry point, --debug mode, single-instance check
-  ui.rs          widget window, tray icon, menu, polling thread
+  main.rs        entry point, command-line modes, single-instance check
+  ui.rs          widget, hover card, history window, tray icon, menu, polling thread
   devices.rs     HID battery readers for each mouse
-  state.rs       per-mouse state, low/full notifications
-  render.rs      widget and tray icon drawing
+  state.rs       per-mouse state, alerts, status.json
+  history.rs     battery history file, time-to-empty estimate
+  render.rs      widget, card, chart and tray icon drawing
   win.rs         Win32 helpers
   config.rs      settings file
   startup.rs     "Start with Windows"
   update.rs      update check / download from GitHub Releases
 ```
 
-Settings (widget position, visibility) live in `%APPDATA%\MouseBattery\settings.json`.
+Settings (style, alerts, refresh interval, position, hidden mice) live in `%APPDATA%\MouseBattery\settings.json`.
 
 ## Credits
 

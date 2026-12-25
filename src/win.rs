@@ -184,3 +184,66 @@ pub fn make_icon(c: &Canvas) -> HICON {
         icon
     }
 }
+
+/// Windows "app mode" is light (Settings > Personalization > Colors).
+pub fn apps_light_theme() -> bool {
+    use winreg::enums::HKEY_CURRENT_USER;
+    winreg::RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        .and_then(|k| k.get_value::<u32, _>("AppsUseLightTheme"))
+        .is_ok_and(|v| v != 0)
+}
+
+/// Dark title bar and Windows 11 rounded corners (ignored on older Windows).
+pub fn style_window(hwnd: HWND, dark: bool, round: bool) {
+    use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    let dark: i32 = dark as i32;
+    let corner: i32 = if round { 2 } else { 0 }; // DWMWCP_ROUND
+    unsafe {
+        DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const i32 as _, 4);
+        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const i32 as _, 4);
+    }
+}
+
+/// Seconds to add to UTC to get local time, right now.
+pub fn utc_offset_secs() -> i64 {
+    use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    unsafe {
+        let mut tz: TIME_ZONE_INFORMATION = std::mem::zeroed();
+        let id = GetTimeZoneInformation(&mut tz);
+        let mut bias = tz.Bias;
+        if id == 2 {
+            bias += tz.DaylightBias; // TIME_ZONE_ID_DAYLIGHT
+        } else if id == 1 {
+            bias += tz.StandardBias;
+        }
+        -(bias as i64) * 60
+    }
+}
+
+/// Work area (screen minus taskbar) of the monitor holding point (x, y).
+pub fn work_area(x: i32, y: i32) -> RECT {
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    unsafe {
+        let mon = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(mon, &mut mi) != 0 {
+            return mi.rcWork;
+        }
+    }
+    let (w, h) = screen_size();
+    RECT { left: 0, top: 0, right: w, bottom: h }
+}
+
+/// Opens a folder in Explorer.
+pub fn open_folder(path: &std::path::Path) {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    let _ = std::fs::create_dir_all(path);
+    let (op, p) = (wide("open"), wide(&path.display().to_string()));
+    unsafe {
+        ShellExecuteW(null_mut(), op.as_ptr(), p.as_ptr(), null(), null(), SW_SHOWNORMAL);
+    }
+}

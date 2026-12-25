@@ -1,14 +1,18 @@
-//! Battery state per mouse, with low-battery and fully-charged alerts.
+//! Battery state per mouse, with low-battery and fully-charged alerts and history logging.
 
 use crate::devices::Reading;
+use crate::history::{self, Sample};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-pub const POLL: Duration = Duration::from_secs(60);
-pub const LOW_BATTERY: u8 = 15;
+/// A mouse that has not answered for this long is dropped from the widget.
 const STALE: Duration = Duration::from_secs(30 * 60);
+/// Shown in red at or below this when low-battery alerts are off.
+const DEFAULT_LOW: u8 = 20;
+/// Follow-up warnings after the first alert.
+const FOLLOW_UPS: [u8; 2] = [10, 5];
 /// Some mice (the WLmouse Beast X family) report 100% as soon as the cable goes in, so
 /// while charging the level is estimated from the last unplugged reading at this rate.
 const FULL_CHARGE_MINUTES: f64 = 90.0;
@@ -52,21 +56,64 @@ fn store_saved(key: &str, saved: Saved) {
     }
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
 /// Estimated level `secs` seconds into a charge that started at `base`.
 pub fn estimate(base: u8, secs: u64) -> u8 {
     let gained = secs as f64 / 60.0 * 100.0 / FULL_CHARGE_MINUTES;
     (base as f64 + gained).min(100.0) as u8
 }
 
+/// What the widget draws for one mouse.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Entry {
+    pub key: &'static str,
     pub level: Option<u8>,
     pub charging: bool,
     pub asleep: bool,
+    /// At or below the low-battery threshold (and not charging).
+    pub low: bool,
+    /// Charging and at 100%.
+    pub full: bool,
+}
+
+/// Everything the hover card, menu and status file show for one mouse.
+#[derive(Clone, Debug)]
+pub struct Info {
+    pub key: &'static str,
+    pub name: String,
+    pub entry: Option<Entry>,
+    /// Seconds since the last answer.
+    pub seen_secs: Option<u64>,
+    /// Hours until empty, if the history allows a guess.
+    pub hours_left: Option<f64>,
+    /// The level shown while charging is estimated (the mouse reports 100% on the cable).
+    pub estimated: bool,
+}
+
+impl Info {
+    pub fn status(&self) -> String {
+        match self.entry {
+            None => "Waiting for the mouse (move it to wake it)".into(),
+            Some(e) if e.full => "Fully charged".into(),
+            Some(_) if self.estimated => "Charging (level estimated)".into(),
+            Some(e) if e.charging => "Charging".into(),
+            Some(e) if e.asleep => {
+                let mins = self.seen_secs.unwrap_or(0) / 60;
+                format!("Asleep, last reading {mins} min ago")
+            }
+            Some(_) => match self.hours_left {
+                Some(h) => format!("{} left", history::format_hours(h)),
+                None => "On battery".into(),
+            },
+        }
+    }
+
+    /// "Attack Shark X3: 70%" style line.
+    pub fn line(&self) -> String {
+        match self.entry.and_then(|e| e.level) {
+            Some(l) => format!("{}: {}% - {}", self.name, l, self.status()),
+            None => format!("{}: {}", self.name, self.status()),
+        }
+    }
 }
 
 pub struct Mouse {
@@ -74,18 +121,24 @@ pub struct Mouse {
     key: &'static str,
     saved: Saved,
     last: Option<(u8, bool, Instant)>,
-    warned_low: bool,
+    logged: Option<Sample>,
+    hours_left: Option<f64>,
+    /// Lowest threshold already warned about in this discharge.
+    warned_at: Option<u8>,
     warned_full: bool,
 }
 
 impl Mouse {
     fn new(key: &'static str, name: &str) -> Mouse {
+        let recent = history::load(key, history::now().saturating_sub(3 * history::DAY));
         Mouse {
             name: name.to_string(),
             key,
             saved: load_saved(key),
             last: None,
-            warned_low: false,
+            logged: recent.last().copied(),
+            hours_left: history::time_to_empty(&recent),
+            warned_at: None,
             warned_full: false,
         }
     }
@@ -100,19 +153,20 @@ impl Mouse {
     /// Turns the raw reading into the level to show, tracking charge sessions.
     fn charge_level(&mut self, reported: Option<u8>, charging: bool) -> Option<u8> {
         let mut saved = self.saved;
+        let now = history::now();
         let shown = if charging {
             if saved.charge.is_none() {
                 // no unplugged reading to start from yet: trust the mouse
                 let Some(base) = saved.unplugged.or(reported) else { return reported };
-                saved.charge = Some((base.min(reported.unwrap_or(100)), now_secs()));
+                saved.charge = Some((base.min(reported.unwrap_or(100)), now));
             }
             let (base, start) = saved.charge.unwrap();
-            let est = estimate(base, now_secs().saturating_sub(start));
+            let est = estimate(base, now.saturating_sub(start));
             Some(reported.map_or(est, |r| r.min(est)))
         } else {
             if let Some((base, start)) = saved.charge.take() {
                 // cable came out: carry the estimate over until the mouse reports again
-                saved.unplugged = Some(estimate(base, now_secs().saturating_sub(start)));
+                saved.unplugged = Some(estimate(base, now.saturating_sub(start)));
             }
             if reported.is_some() {
                 saved.unplugged = reported;
@@ -123,7 +177,22 @@ impl Mouse {
         shown
     }
 
-    fn update(&mut self, r: &Reading, notes: &mut Vec<String>) {
+    fn log(&mut self, level: u8, charging: bool) {
+        let now = history::now();
+        let due = match self.logged {
+            None => true,
+            Some(s) => s.level != level || s.charging != charging || now - s.t >= history::HEARTBEAT,
+        };
+        if due {
+            let s = Sample { t: now, level, charging };
+            history::append(self.key, s);
+            self.logged = Some(s);
+            let recent = history::load(self.key, now.saturating_sub(3 * history::DAY));
+            self.hours_left = history::time_to_empty(&recent);
+        }
+    }
+
+    fn update(&mut self, r: &Reading, alerts: &Alerts, notes: &mut Vec<String>) {
         if !r.name.is_empty() {
             self.name = r.name.clone();
         }
@@ -137,15 +206,31 @@ impl Mouse {
             return;
         };
         self.last = Some((level, r.charging, Instant::now()));
-        if level <= LOW_BATTERY && !r.charging && !self.warned_low {
-            notes.push(format!("{} battery is at {}%. Time to charge.", self.name, level));
-            self.warned_low = true;
+        self.log(level, r.charging);
+
+        // low battery: the threshold, then 10% and 5%
+        if alerts.low > 0 && !r.charging {
+            let due = std::iter::once(alerts.low)
+                .chain(FOLLOW_UPS.into_iter().filter(|t| *t < alerts.low))
+                .filter(|t| level <= *t && self.warned_at.is_none_or(|w| *t < w))
+                .min();
+            if let Some(t) = due {
+                let text = if t == alerts.low {
+                    format!("{} battery is at {}%. Time to charge.", self.name, level)
+                } else {
+                    format!("{} battery is very low ({}%). Charge it soon.", self.name, level)
+                };
+                notes.push(text);
+                self.warned_at = Some(t);
+            }
         }
-        if r.charging || level > LOW_BATTERY + 5 {
-            self.warned_low = false;
+        if r.charging || level > alerts.low.max(DEFAULT_LOW) + 5 {
+            self.warned_at = None;
         }
         if r.charging && level >= 100 && !self.warned_full {
-            notes.push(format!("{} is fully charged.", self.name));
+            if alerts.full {
+                notes.push(format!("{} is fully charged. You can unplug it.", self.name));
+            }
             self.warned_full = true;
         }
         if !r.charging {
@@ -153,30 +238,42 @@ impl Mouse {
         }
     }
 
-    fn asleep(&self) -> bool {
-        self.last.is_some_and(|(_, _, t)| t.elapsed() > POLL * 3 / 2)
+    fn asleep(&self, poll: Duration) -> bool {
+        self.last.is_some_and(|(_, _, t)| t.elapsed() > poll * 3 / 2 + Duration::from_secs(5))
     }
 
-    pub fn entry(&self) -> Option<Entry> {
-        self.last.map(|(level, charging, _)| Entry { level: Some(level), charging, asleep: self.asleep() })
-    }
-
-    pub fn text(&self) -> String {
-        match self.last {
-            None => format!("{}: waiting for the mouse (move it to wake it)", self.name),
-            Some((level, charging, _)) => {
-                let state = if charging && level < 100 {
-                    " - charging (estimated)"
-                } else if charging {
-                    " - charging"
-                } else if self.asleep() {
-                    " (asleep, last reading)"
-                } else {
-                    ""
-                };
-                format!("{}: {}%{}", self.name, level, state)
-            }
+    fn info(&self, alerts: &Alerts) -> Info {
+        let low_at = if alerts.low > 0 { alerts.low } else { DEFAULT_LOW };
+        let entry = self.last.map(|(level, charging, _)| Entry {
+            key: self.key,
+            level: Some(level),
+            charging,
+            asleep: self.asleep(alerts.poll),
+            low: !charging && level <= low_at,
+            full: charging && level >= 100,
+        });
+        Info {
+            key: self.key,
+            name: self.name.clone(),
+            entry,
+            seen_secs: self.last.map(|(_, _, t)| t.elapsed().as_secs()),
+            hours_left: self.hours_left,
+            estimated: self.saved.charge.is_some() && entry.is_some_and(|e| e.charging && !e.full),
         }
+    }
+}
+
+/// Alert and timing settings the polling thread needs (copied from the config).
+#[derive(Clone, Copy, Debug)]
+pub struct Alerts {
+    pub low: u8,
+    pub full: bool,
+    pub poll: Duration,
+}
+
+impl Default for Alerts {
+    fn default() -> Self {
+        Alerts { low: 20, full: true, poll: Duration::from_secs(60) }
     }
 }
 
@@ -185,12 +282,14 @@ pub struct AppState {
     pub mice: Vec<(&'static str, Mouse)>,
     /// Notifications waiting to be shown by the UI thread.
     pub notes: Vec<String>,
+    pub alerts: Alerts,
 }
 
 impl AppState {
     pub fn apply(&mut self, readings: Vec<Reading>) {
         // a receiver that was unplugged disappears right away
         self.mice.retain(|(key, _)| readings.iter().any(|r| r.key == *key));
+        let alerts = self.alerts;
         for r in &readings {
             let i = match self.mice.iter().position(|(k, _)| *k == r.key) {
                 Some(i) => i,
@@ -200,31 +299,55 @@ impl AppState {
                 }
             };
             let (_, mouse) = &mut self.mice[i];
-            mouse.update(r, &mut self.notes);
+            mouse.update(r, &alerts, &mut self.notes);
         }
+        write_status(&self.infos());
+    }
+
+    pub fn infos(&self) -> Vec<Info> {
+        self.mice.iter().map(|(_, m)| m.info(&self.alerts)).collect()
     }
 
     pub fn entries(&self) -> Vec<Entry> {
-        self.mice.iter().filter_map(|(_, m)| m.entry()).collect()
-    }
-
-    pub fn status_lines(&self) -> Vec<String> {
-        if self.mice.is_empty() {
-            return vec!["No supported mouse found".into()];
-        }
-        self.mice.iter().map(|(_, m)| m.text()).collect()
+        self.infos().into_iter().filter_map(|i| i.entry).collect()
     }
 
     /// Tooltip text and the entry for the tray icon (the emptiest mouse).
     pub fn tray(&self) -> (String, Option<Entry>) {
-        let shown: Vec<&Mouse> = self.mice.iter().map(|(_, m)| m).filter(|m| m.last.is_some()).collect();
-        if shown.is_empty() {
+        let infos: Vec<Info> = self.infos().into_iter().filter(|i| i.entry.is_some()).collect();
+        if infos.is_empty() {
             return (format!("{}: no mouse found", crate::APP_NAME), None);
         }
-        let lowest = shown.iter().min_by_key(|m| m.last.unwrap().0).unwrap();
-        let tip = shown.iter().map(|m| m.text()).collect::<Vec<_>>().join("\n");
-        (tip, lowest.entry())
+        let lowest = infos.iter().filter_map(|i| i.entry).min_by_key(|e| e.level.unwrap_or(0));
+        let tip = infos.iter().map(|i| i.line()).collect::<Vec<_>>().join("\n");
+        (tip, lowest)
     }
+}
+
+/// JSON view of the mice, for --json and %LOCALAPPDATA%\MouseBattery\status.json.
+pub fn status_json(infos: &[Info]) -> String {
+    let list: Vec<serde_json::Value> = infos
+        .iter()
+        .map(|i| {
+            serde_json::json!({
+                "key": i.key,
+                "name": i.name,
+                "level": i.entry.and_then(|e| e.level),
+                "charging": i.entry.is_some_and(|e| e.charging),
+                "asleep": i.entry.is_some_and(|e| e.asleep),
+                "low": i.entry.is_some_and(|e| e.low),
+                "hours_left": i.hours_left.map(|h| (h * 10.0).round() / 10.0),
+                "status": i.status(),
+            })
+        })
+        .collect();
+    serde_json::to_string_pretty(&serde_json::json!({ "updated": history::now(), "devices": list }))
+        .unwrap_or_default()
+}
+
+fn write_status(infos: &[Info]) {
+    let _ = std::fs::create_dir_all(history::dir());
+    let _ = std::fs::write(history::dir().join("status.json"), status_json(infos));
 }
 
 #[cfg(test)]
