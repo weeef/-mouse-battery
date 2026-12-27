@@ -1,6 +1,6 @@
 //! Battery state per mouse, with low-battery and fully-charged alerts and history logging.
 
-use crate::devices::Reading;
+use crate::devices::{Kind, Reading};
 use crate::history::{self, Sample};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -66,6 +66,7 @@ pub fn estimate(base: u8, secs: u64) -> u8 {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Entry {
     pub key: &'static str,
+    pub kind: Kind,
     pub level: Option<u8>,
     pub charging: bool,
     pub asleep: bool,
@@ -79,6 +80,7 @@ pub struct Entry {
 #[derive(Clone, Debug)]
 pub struct Info {
     pub key: &'static str,
+    pub kind: Kind,
     pub name: String,
     pub entry: Option<Entry>,
     /// Seconds since the last answer.
@@ -92,6 +94,7 @@ pub struct Info {
 impl Info {
     pub fn status(&self) -> String {
         match self.entry {
+            None if self.kind == Kind::Headset => "Off or out of range".into(),
             None => "Waiting for the mouse (move it to wake it)".into(),
             Some(e) if e.full => "Fully charged".into(),
             Some(_) if self.estimated => "Charging (level estimated)".into(),
@@ -119,6 +122,7 @@ impl Info {
 pub struct Mouse {
     pub name: String,
     key: &'static str,
+    kind: Kind,
     saved: Saved,
     last: Option<(u8, bool, Instant)>,
     logged: Option<Sample>,
@@ -129,11 +133,12 @@ pub struct Mouse {
 }
 
 impl Mouse {
-    fn new(key: &'static str, name: &str) -> Mouse {
+    fn new(key: &'static str, name: &str, kind: Kind) -> Mouse {
         let recent = history::load(key, history::now().saturating_sub(3 * history::DAY));
         Mouse {
             name: name.to_string(),
             key,
+            kind,
             saved: load_saved(key),
             last: None,
             logged: recent.last().copied(),
@@ -196,7 +201,8 @@ impl Mouse {
         if !r.name.is_empty() {
             self.name = r.name.clone();
         }
-        let level = self.charge_level(r.level, r.charging);
+        // the charge estimate is for mice that report 100% as soon as the cable goes in
+        let level = if self.kind == Kind::Headset { r.level } else { self.charge_level(r.level, r.charging) };
         let Some(level) = level.filter(|_| r.level.is_some() || r.charging) else {
             if let Some((_, _, t)) = self.last {
                 if t.elapsed() >= STALE {
@@ -246,6 +252,7 @@ impl Mouse {
         let low_at = if alerts.low > 0 { alerts.low } else { DEFAULT_LOW };
         let entry = self.last.map(|(level, charging, _)| Entry {
             key: self.key,
+            kind: self.kind,
             level: Some(level),
             charging,
             asleep: self.asleep(alerts.poll),
@@ -254,6 +261,7 @@ impl Mouse {
         });
         Info {
             key: self.key,
+            kind: self.kind,
             name: self.name.clone(),
             entry,
             seen_secs: self.last.map(|(_, _, t)| t.elapsed().as_secs()),
@@ -294,7 +302,7 @@ impl AppState {
             let i = match self.mice.iter().position(|(k, _)| *k == r.key) {
                 Some(i) => i,
                 None => {
-                    self.mice.push((r.key, Mouse::new(r.key, &r.name)));
+                    self.mice.push((r.key, Mouse::new(r.key, &r.name, r.kind)));
                     self.mice.len() - 1
                 }
             };
@@ -332,6 +340,7 @@ pub fn status_json(infos: &[Info]) -> String {
             serde_json::json!({
                 "key": i.key,
                 "name": i.name,
+                "kind": match i.kind { Kind::Mouse => "mouse", Kind::Headset => "headset" },
                 "level": i.entry.and_then(|e| e.level),
                 "charging": i.entry.is_some_and(|e| e.charging),
                 "asleep": i.entry.is_some_and(|e| e.asleep),

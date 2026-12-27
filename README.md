@@ -1,6 +1,6 @@
 # Mouse Battery
 
-Shows your wireless gaming mouse's battery level right on the Windows taskbar, in the
+Shows your wireless gaming mouse's (and headset's) battery level right on the Windows taskbar, in the
 same thin outline style as the Windows 11 tray icons:
 
 ```
@@ -42,6 +42,17 @@ rebuilt in Rust around this app's own mouse readers.
 The Attack Shark only reports its battery while it is awake (about every 2-4 seconds), so
 move the mouse if it shows `--%`. Its level comes in 10% steps. While it charges on the
 cable the dongle goes quiet, so the last level is shown in blue.
+
+## Supported headsets
+
+| Headset | How | Status |
+|---|---|---|
+| Corsair HS80 RGB Wireless | receiver `1B1C:0A6B`, Bragi protocol | Tested |
+| Other Corsair wireless headsets (Virtuoso, Void V2, HS80 MAX, HS70, Void / Void Pro / Void Elite) | Bragi or Void protocol, receiver PIDs `0Axx` / `2Axx` | Same protocols, untested |
+| Bluetooth headsets and headphones | the level Windows shows in Settings (hands-free profile) | Tested with a Fractal Scape |
+
+A Bluetooth headset only shows while it is connected: Windows keeps its last level after it
+disconnects. A Corsair receiver whose headset is off shows `--%`.
 
 ## Use
 
@@ -125,6 +136,7 @@ src/
   main.rs        entry point, command-line modes, single-instance check
   ui.rs          widget, hover card, history window, tray icon, menu, polling thread
   devices.rs     HID battery readers for each mouse
+  headsets.rs    Corsair (Bragi / Void) and Bluetooth headset readers
   state.rs       per-mouse state, alerts, status.json
   history.rs     battery history file, time-to-empty estimate
   render.rs      widget, card, chart and tray icon drawing
@@ -142,5 +154,7 @@ Protocol details come from community reverse engineering:
 - WLmouse: HaloBattery (MIT)
 - Pulsar: the Linux kernel `hid-pulsar` driver
 - Glorious: model list from [BatteryHub](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor)
+- Corsair: protocol notes from BatteryHub's Corsair driver, which credits
+  [HeadsetControl](https://github.com/Sapd/HeadsetControl) and [ckb-next](https://github.com/ckb-next/ckb-next)
 - Attack Shark X3: [x3ctl](https://github.com/Elektrik1/x3ctl) and
   [attack-shark-mac-battery](https://github.com/renato-minuar/attack-shark-mac-battery)

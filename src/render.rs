@@ -2,6 +2,7 @@
 //! small pixel-art tray icon. Pixels are 0xAARRGGBB, top-down rows.
 
 use crate::config::Style;
+use crate::devices::Kind;
 use crate::history::{Sample, GAP};
 use crate::state::{Entry, Info};
 use std::sync::OnceLock;
@@ -318,6 +319,49 @@ fn draw_mouse(c: &mut Canvas, x0: f32, y0: f32, w: f32, h: f32, lw: f32, color: 
     }
 }
 
+/// Headset outline: a headband arc and two ear cups, in the box (x0, y0, w, h).
+fn draw_headset(c: &mut Canvas, x0: f32, y0: f32, w: f32, h: f32, lw: f32, color: Rgb) {
+    let cx = x0 + w / 2.0;
+    let r = w / 2.0 - lw / 2.0;
+    let cy = y0 + r + lw / 2.0;
+    let pad = lw.ceil() as i32 + 1;
+    // headband: the upper half of a circle, carried down the sides to the cups
+    let band_bottom = y0 + h * 0.62;
+    for py in (y0 as i32 - pad)..=((y0 + h) as i32 + pad) {
+        for px in (x0 as i32 - pad)..=((x0 + w) as i32 + pad) {
+            let (fx, fy) = (px as f32 + 0.5, py as f32 + 0.5);
+            let d = if fy <= cy {
+                ((fx - cx).hypot(fy - cy) - r).abs()
+            } else if fy <= band_bottom {
+                ((fx - cx).abs() - r).abs()
+            } else {
+                f32::MAX
+            };
+            c.blend(px, py, color, coverage(d, lw / 2.0));
+        }
+    }
+    // ear cups
+    let (cw, top, bottom) = (w * 0.30, y0 + h * 0.55, y0 + h);
+    let rad = cw * 0.35;
+    c.round_rect(x0, top, x0 + cw, bottom, rad, color, 1.0);
+    c.round_rect(x0 + w - cw, top, x0 + w, bottom, rad, color, 1.0);
+}
+
+fn draw_device(c: &mut Canvas, kind: Kind, x0: f32, y0: f32, w: f32, h: f32, lw: f32, color: Rgb) {
+    match kind {
+        Kind::Mouse => draw_mouse(c, x0, y0, w, h, lw, color),
+        Kind::Headset => draw_headset(c, x0, y0, w, h, lw, color),
+    }
+}
+
+/// Icon width for a device kind at scale 1 (mouse 11 px, headset 15 px).
+fn icon_width(kind: Kind) -> f32 {
+    match kind {
+        Kind::Mouse => 11.0,
+        Kind::Headset => 15.0,
+    }
+}
+
 /// Lightning bolt in the box (x, y, w, h).
 fn draw_bolt(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, color: Rgb) {
     let p = |u: f32, v: f32| (x + u * w, y + v * h);
@@ -373,10 +417,10 @@ pub struct Widget {
 }
 
 pub fn render_widget(entries: &[Entry], look: WidgetLook, bg: Rgb, scale: f32, height: usize) -> Widget {
-    let none = [Entry { key: "", level: None, charging: false, asleep: false, low: false, full: false }];
+    let none = [Entry { key: "", kind: Kind::Mouse, level: None, charging: false, asleep: false, low: false, full: false }];
     let entries = if entries.is_empty() { &none[..] } else { entries };
     let s = scale;
-    let (pad, icon_w, icon_h, gap, between, lw) = (6.0 * s, 11.0 * s, 16.0 * s, 5.0 * s, 12.0 * s, 1.5 * s);
+    let (pad, icon_h, gap, between, lw) = (6.0 * s, 16.0 * s, 5.0 * s, 12.0 * s, 1.5 * s);
     let (mark_w, mark_gap) = (8.0 * s, 2.5 * s);
     let ring_d = (height as f32 - 6.0 * s).clamp(18.0 * s, 28.0 * s);
     let ink = ink(bg);
@@ -406,7 +450,7 @@ pub fn render_widget(entries: &[Entry], look: WidgetLook, bg: Rgb, scale: f32, h
             let tw = text.as_ref().map_or(0.0, |t| t.width());
             let mark = if e.charging { mark_gap + mark_w } else { 0.0 };
             let width = match look.style {
-                Style::Icon => icon_w + gap + tw + mark,
+                Style::Icon => icon_width(e.kind) * s + gap + tw + mark,
                 Style::Compact => tw + mark,
                 Style::Ring => ring_d + mark,
             };
@@ -425,7 +469,8 @@ pub fn render_widget(entries: &[Entry], look: WidgetLook, bg: Rgb, scale: f32, h
         let start = x;
         let mut text_x = x;
         if look.style == Style::Icon {
-            draw_mouse(&mut c, x, mid - icon_h / 2.0, icon_w, icon_h, lw, it.color);
+            let icon_w = icon_width(it.e.kind) * s;
+            draw_device(&mut c, it.e.kind, x, mid - icon_h / 2.0, icon_w, icon_h, lw, it.color);
             text_x += icon_w + gap;
         }
         let mut after = text_x;
@@ -511,7 +556,8 @@ pub fn render_card(infos: &[Info], t: &Theme, s: f32) -> Canvas {
         let color = card_level_color(e, t);
         // icon
         let ink = ink(t.ink_bg);
-        draw_mouse(&mut c, pad, y + 4.0 * s, 13.0 * s, 19.0 * s, 1.6 * s, if e.is_some() { t.fg } else { t.sub });
+        let icon_w = icon_width(info.kind) * 1.2 * s;
+        draw_device(&mut c, info.kind, pad, y + 4.0 * s, icon_w, 19.0 * s, 1.6 * s, if e.is_some() { t.fg } else { t.sub });
         let tx = pad + 22.0 * s;
         text_at(&mut c, &info.name, 13.0 * s, true, tx, y + 14.0 * s, t.fg);
         text_at(&mut c, &info.status(), 11.5 * s, false, tx, y + 32.0 * s, t.sub);
@@ -793,15 +839,15 @@ mod preview {
     }
 
     fn e(key: &'static str, level: u8, charging: bool, asleep: bool, low: bool) -> Entry {
-        Entry { key, level: Some(level), charging, asleep, low, full: charging && level >= 100 }
+        let kind = if key.starts_with('h') { Kind::Headset } else { Kind::Mouse };
+        Entry { key, kind, level: Some(level), charging, asleep, low, full: charging && level >= 100 }
     }
 
     #[test]
     #[ignore]
     fn previews() {
-        let entries = [e("a", 93, false, false, false), e("b", 15, false, false, true), e("c", 64, true, false, false), e("d", 100, true, false, false), e("e", 48, false, true, false)];
+        let entries = [e("a", 93, false, false, false), e("h1", 81, false, false, false), e("h2", 42, true, false, false), e("b", 15, false, false, true), e("c", 64, true, false, false), e("d", 100, true, false, false), e("e", 48, false, true, false)];
         let bg = (28, 28, 28);
-        let mut all = Canvas::new(1, 1, 0);
         let mut rows = vec![];
         for (style, bar) in [(Style::Icon, false), (Style::Icon, true), (Style::Compact, false), (Style::Compact, true), (Style::Ring, false)] {
             for bg in [bg, (238, 238, 238)] {
@@ -809,7 +855,7 @@ mod preview {
             }
         }
         let w = rows.iter().map(|r| r.w).max().unwrap();
-        all = Canvas { w, h: rows.iter().map(|r| r.h).sum(), px: vec![0xFF808080; w * rows.iter().map(|r| r.h).sum::<usize>()] };
+        let mut all = Canvas { w, h: rows.iter().map(|r| r.h).sum(), px: vec![0xFF808080; w * rows.iter().map(|r| r.h).sum::<usize>()] };
         let mut y = 0;
         for r in &rows {
             for ry in 0..r.h {
@@ -820,8 +866,9 @@ mod preview {
         save(&all, "widget.bmp");
 
         let infos = vec![
-            Info { key: "wlmouse", name: "Beast X Mini Pro".into(), entry: Some(e("wlmouse", 64, true, false, false)), seen_secs: Some(5), hours_left: None, estimated: true },
-            Info { key: "attackshark", name: "Attack Shark X3".into(), entry: Some(e("attackshark", 15, false, false, true)), seen_secs: Some(5), hours_left: Some(3.2), estimated: false },
+            Info { key: "wlmouse", kind: Kind::Mouse, name: "Beast X Mini Pro".into(), entry: Some(e("wlmouse", 64, true, false, false)), seen_secs: Some(5), hours_left: None, estimated: true },
+            Info { key: "attackshark", kind: Kind::Mouse, name: "Attack Shark X3".into(), entry: Some(e("attackshark", 15, false, false, true)), seen_secs: Some(5), hours_left: Some(3.2), estimated: false },
+            Info { key: "hs80", kind: Kind::Headset, name: "Corsair HS80 RGB Wireless".into(), entry: Some(e("hs80", 81, false, false, false)), seen_secs: Some(5), hours_left: Some(14.0), estimated: false },
         ];
         save(&render_card(&infos, &Theme::new(false), 1.5), "card.bmp");
 

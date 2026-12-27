@@ -29,6 +29,27 @@ use std::ffi::CString;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+/// What the device is, for its icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Kind {
+    #[default]
+    Mouse,
+    Headset,
+}
+
+/// A fixed `&'static str` for a key built at run time (one per device, so the few bytes
+/// kept forever do not grow).
+pub fn intern(key: String) -> &'static str {
+    static KEYS: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut keys = KEYS.lock().unwrap();
+    if let Some(k) = keys.iter().find(|k| **k == key) {
+        return k;
+    }
+    let k: &'static str = Box::leak(key.into_boxed_str());
+    keys.push(k);
+    k
+}
+
 #[derive(Debug, Clone)]
 pub struct Reading {
     /// Stable id for the mouse ("wlmouse", "attackshark").
@@ -37,6 +58,7 @@ pub struct Reading {
     /// Battery %, None when the mouse did not answer.
     pub level: Option<u8>,
     pub charging: bool,
+    pub kind: Kind,
 }
 
 struct Info {
@@ -227,12 +249,13 @@ fn read_wlmouse(api: &HidApi) -> Vec<Reading> {
         }
     }
     match best {
-        Some((level, charging, name)) => vec![Reading { key: "wlmouse", name, level: Some(level), charging }],
+        Some((level, charging, name)) => vec![Reading { key: "wlmouse", name, level: Some(level), charging, kind: Kind::Mouse }],
         None => vec![Reading {
             key: "wlmouse",
             name: fallback_name.unwrap_or_else(|| "Beast X".into()),
             level: None,
             charging: false,
+            kind: Kind::Mouse,
         }],
     }
 }
@@ -283,7 +306,7 @@ fn read_attack_shark(api: &HidApi) -> Vec<Reading> {
     dlog!("  listening for {SHARK_LISTEN_SECONDS}s on {} collection(s)...", usable.len());
     let paths: Vec<&CString> = usable.iter().map(|d| &d.path).collect();
     let level = listen(api, &paths, SHARK_LISTEN_SECONDS, shark_parse);
-    vec![Reading { key: "attackshark", name: "Attack Shark X3".into(), level, charging: wired }]
+    vec![Reading { key: "attackshark", name: "Attack Shark X3".into(), level, charging: wired, kind: Kind::Mouse }]
 }
 
 // ------------------------------------------------------------------ Pulsar (X2H, X2 V2, X2A, ...)
@@ -395,10 +418,10 @@ fn read_pulsar(api: &HidApi) -> Vec<Reading> {
         }
         if let Some((level, cable)) = pulsar_cmd(&dev, PULSAR_POWER).and_then(|r| pulsar_parse_power(&r)) {
             let charging = cable || PULSAR_WIRED_PIDS.contains(&d.pid);
-            return vec![Reading { key: "pulsar", name: name.into(), level: Some(level), charging }];
+            return vec![Reading { key: "pulsar", name: name.into(), level: Some(level), charging, kind: Kind::Mouse }];
         }
     }
-    vec![Reading { key: "pulsar", name: name.into(), level: None, charging: false }]
+    vec![Reading { key: "pulsar", name: name.into(), level: None, charging: false, kind: Kind::Mouse }]
 }
 
 // ------------------------------------------------------------------ Glorious (Sinowealth)
@@ -491,8 +514,8 @@ fn read_glorious(api: &HidApi) -> Vec<Reading> {
         }
     }
     match (best, fallback_name) {
-        (Some((level, charging, name)), _) => vec![Reading { key: "glorious", name, level: Some(level), charging }],
-        (None, Some(name)) => vec![Reading { key: "glorious", name, level: None, charging: false }],
+        (Some((level, charging, name)), _) => vec![Reading { key: "glorious", name, level: Some(level), charging, kind: Kind::Mouse }],
+        (None, Some(name)) => vec![Reading { key: "glorious", name, level: None, charging: false, kind: Kind::Mouse }],
         (None, None) => vec![],
     }
 }
@@ -507,6 +530,8 @@ pub fn read_all(api: &mut HidApi) -> Vec<Reading> {
     readings.extend(read_attack_shark(api));
     readings.extend(read_pulsar(api));
     readings.extend(read_glorious(api));
+    readings.extend(crate::headsets::read_corsair(api));
+    readings.extend(crate::headsets::read_bluetooth());
     readings
 }
 

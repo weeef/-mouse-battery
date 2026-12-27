@@ -25,6 +25,7 @@ macro_rules! dlog {
 
 mod config;
 mod devices;
+mod headsets;
 mod history;
 mod render;
 mod startup;
