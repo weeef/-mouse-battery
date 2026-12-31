@@ -12,6 +12,14 @@
 //!   * "Void" (Void / Void Pro / Void Elite / HS70 / older HS80): output report C9 64,
 //!     reply byte 2 = % (bit 7 = mic up), byte 4 = status (0 off, 1-2 ok, 4-5 charging).
 //!
+//! Fractal Scape, VID 0x36BC (2.4 GHz dongle 0x0001, headset on its cable 0x2001) - protocol
+//! notes from BatteryHub's Fractal driver, which took them from Fractal's own WebHID app:
+//!   * vendor collection FF00:0001, output report 02 <device type> 21 (GET_DEVICE_STATE),
+//!     input report 02 <device type> 21 <payload>; type 11 = dongle, F1 = headset
+//!   * dongle reply byte 4 = 1 when the headset is linked to it
+//!   * headset reply byte 15 = battery %, byte 23 = 1 on the USB cable (charging)
+//!   * on its charging stand the headset unlinks from the dongle and shows as off
+//!
 //! Bluetooth headsets - the level Windows itself shows in Settings: the hands-free profile
 //! node (service 111E) of a paired headset carries the battery property
 //! {104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2. Windows keeps that value after the headset
@@ -267,6 +275,77 @@ pub fn read_corsair(api: &HidApi) -> Vec<Reading> {
     out
 }
 
+// ------------------------------------------------------------------ Fractal Scape
+
+const FRACTAL_VID: u16 = 0x36BC;
+const FRACTAL_DONGLE: u8 = 0x11;
+const FRACTAL_HEADSET: u8 = 0xF1;
+const FRACTAL_GET_STATE: u8 = 0x21;
+
+/// Sends GET_DEVICE_STATE to `ty` and returns the reply (report id 02 first).
+fn fractal_state(dev: &HidDevice, ty: u8) -> Option<Vec<u8>> {
+    let mut buf = [0u8; 65];
+    while matches!(dev.read_timeout(&mut buf, 0), Ok(n) if n > 0) {}
+    let mut req = [0u8; 64];
+    req[..3].copy_from_slice(&[0x02, ty, FRACTAL_GET_STATE]);
+    if let Err(e) = dev.write(&req) {
+        crate::dlog!("   fractal write failed: {e}");
+        return None;
+    }
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(1000);
+    while std::time::Instant::now() < end {
+        let n = dev.read_timeout(&mut buf, 100).ok()?;
+        if fractal_reply_ok(&buf[..n], ty) {
+            crate::dlog!("   fractal {ty:02x}: {}", hex(&buf[..n]));
+            return Some(buf[..n].to_vec());
+        }
+    }
+    None
+}
+
+pub fn fractal_reply_ok(r: &[u8], ty: u8) -> bool {
+    r.len() >= 24 && r[0] == 0x02 && r[1] == ty && r[2] == FRACTAL_GET_STATE
+}
+
+/// (battery %, charging) from a headset reply.
+pub fn fractal_battery(r: &[u8]) -> Option<(u8, bool)> {
+    (r.len() >= 24 && r[15] <= 100).then(|| (r[15], r[23] == 1))
+}
+
+pub fn read_fractal(api: &HidApi) -> Vec<Reading> {
+    let colls: Vec<(u16, CString)> = api
+        .device_list()
+        .filter(|d| d.vendor_id() == FRACTAL_VID && matches!(d.product_id(), 0x0001 | 0x2001))
+        .filter(|d| d.usage_page() == 0xFF00 && d.usage() == 0x0001)
+        .map(|d| (d.product_id(), d.path().to_owned()))
+        .collect();
+    // the dongle and the cable are the same headset; prefer the cable (it charges)
+    let mut best: Option<Reading> = None;
+    for (pid, path) in colls {
+        crate::dlog!("  asking Fractal {FRACTAL_VID:04x}:{pid:04x}");
+        let Ok(dev) = api.open_path(&path) else { continue };
+        let cable = pid == 0x2001;
+        let mut reading = Reading {
+            key: "fractal:scape",
+            name: "Fractal Scape".into(),
+            level: None,
+            charging: cable,
+            kind: Kind::Headset,
+        };
+        let linked = cable || fractal_state(&dev, FRACTAL_DONGLE).is_some_and(|r| r[4] == 1);
+        if linked {
+            if let Some((level, charging)) = fractal_state(&dev, FRACTAL_HEADSET).and_then(|r| fractal_battery(&r)) {
+                reading.level = Some(level);
+                reading.charging = charging || cable;
+            }
+        }
+        if best.as_ref().is_none_or(|b| b.level.is_none() || reading.charging && reading.level.is_some()) {
+            best = Some(reading);
+        }
+    }
+    best.into_iter().collect()
+}
+
 // ------------------------------------------------------------------ Bluetooth
 
 mod bt {
@@ -449,6 +528,20 @@ mod tests {
         let id = r"BTHENUM\{0000111E-0000-1000-8000-00805F9B34FB}_VID&00010094_PID&0004\B&815C426&0&98FDB46F2C27_C00000000";
         assert_eq!(bt::address_from_id(id), Some(0x98FDB46F2C27));
         assert_eq!(bt::address_from_id(r"BTHENUM\x\junk"), None);
+    }
+
+    #[test]
+    fn fractal_replies() {
+        let mut r = vec![0u8; 64];
+        r[..3].copy_from_slice(&[0x02, 0xF1, 0x21]);
+        r[15] = 62;
+        assert!(fractal_reply_ok(&r, 0xF1));
+        assert!(!fractal_reply_ok(&r, 0x11));
+        assert_eq!(fractal_battery(&r), Some((62, false)));
+        r[23] = 1;
+        assert_eq!(fractal_battery(&r), Some((62, true)));
+        r[15] = 200;
+        assert_eq!(fractal_battery(&r), None);
     }
 
     #[test]

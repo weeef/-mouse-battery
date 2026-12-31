@@ -47,6 +47,7 @@ const CMD_RESET_POSITION: usize = 14;
 const CMD_OPEN_FOLDER: usize = 15;
 const CMD_LEVEL_BAR: usize = 16;
 const CMD_DIM_ASLEEP: usize = 17;
+const CMD_HIDE_ASLEEP: usize = 19;
 const CMD_NOTIFY_FULL: usize = 18;
 const CMD_CHECK_UPDATE: usize = 50;
 const CMD_INSTALL_UPDATE: usize = 51;
@@ -431,6 +432,12 @@ impl Ui {
 
     // ---------------------------------------------------------------- widget
 
+    /// Whether a device is drawn on the taskbar: not hidden by hand, and awake unless
+    /// sleeping devices are shown.
+    fn on_taskbar(&self, e: &Entry) -> bool {
+        !self.cfg.is_hidden(e.key) && !(self.cfg.hide_asleep && e.asleep)
+    }
+
     fn look(&self) -> WidgetLook {
         WidgetLook { style: self.cfg.style, bar: self.cfg.level_bar, dim_asleep: self.cfg.dim_asleep }
     }
@@ -483,7 +490,7 @@ impl Ui {
         self.ticks = self.ticks.wrapping_add(1);
 
         let entries: Vec<Entry> =
-            self.state.lock().unwrap().entries().into_iter().filter(|e| !self.cfg.is_hidden(e.key)).collect();
+            self.state.lock().unwrap().entries().into_iter().filter(|e| self.on_taskbar(e)).collect();
         let tb = win::taskbar_rect();
         let height = ((tb.bottom - tb.top).min((40.0 * self.scale).round() as i32)).max(16) as usize;
         let key = (entries, self.look(), self.bg, height);
@@ -752,6 +759,10 @@ impl Ui {
                 self.cfg.level_bar = !self.cfg.level_bar;
                 self.settings_changed();
             }
+            CMD_HIDE_ASLEEP => {
+                self.cfg.hide_asleep = !self.cfg.hide_asleep;
+                self.settings_changed();
+            }
             CMD_DIM_ASLEEP => {
                 self.cfg.dim_asleep = !self.cfg.dim_asleep;
                 self.settings_changed();
@@ -924,7 +935,8 @@ fn show_menu(hwnd: HWND) {
         }
         AppendMenuW(look, MF_SEPARATOR, 0, null());
         add(look, CMD_LEVEL_BAR, "Show level bar", check(cfg.level_bar) | if cfg.style == Style::Ring { MF_GRAYED } else { 0 });
-        add(look, CMD_DIM_ASLEEP, "Dim sleeping mice", check(cfg.dim_asleep));
+        add(look, CMD_HIDE_ASLEEP, "Hide sleeping devices", check(cfg.hide_asleep));
+        add(look, CMD_DIM_ASLEEP, "Dim sleeping devices", check(cfg.dim_asleep) | if cfg.hide_asleep { MF_GRAYED } else { 0 });
         sub(settings, look, "Battery style");
 
         let alert = CreatePopupMenu();

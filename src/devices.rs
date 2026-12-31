@@ -531,6 +531,7 @@ pub fn read_all(api: &mut HidApi) -> Vec<Reading> {
     readings.extend(read_pulsar(api));
     readings.extend(read_glorious(api));
     readings.extend(crate::headsets::read_corsair(api));
+    readings.extend(crate::headsets::read_fractal(api));
     readings.extend(crate::headsets::read_bluetooth());
     readings
 }

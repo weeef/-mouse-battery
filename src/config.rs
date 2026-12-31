@@ -32,6 +32,9 @@ pub struct Config {
     /// Grey out mice that are asleep (showing their last known level).
     #[serde(default = "yes")]
     pub dim_asleep: bool,
+    /// Leave devices that stopped answering off the taskbar (they stay in the card and menu).
+    #[serde(default = "yes")]
+    pub hide_asleep: bool,
     /// Low-battery alert threshold in percent; 0 turns alerts off.
     #[serde(default = "default_alert")]
     pub alert_at: u8,
@@ -118,6 +121,6 @@ mod tests {
         assert_eq!(c.style, Style::Icon);
         assert_eq!(c.alert_at, 20);
         assert_eq!(c.poll_secs, 60);
-        assert!(c.notify_full && c.dim_asleep && !c.level_bar);
+        assert!(c.notify_full && c.dim_asleep && c.hide_asleep && !c.level_bar);
     }
 }

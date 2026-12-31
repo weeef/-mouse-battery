@@ -23,7 +23,10 @@ rebuilt in Rust around this app's own mouse readers.
   and an optional "fully charged" notification.
 - The Beast X family reports 100% as soon as the cable goes in, so while charging the level
   is estimated from the last unplugged reading (about 90 minutes for a full charge).
-- Several supported mice plugged in at once are shown side by side, and any of them can be hidden.
+- Several supported devices are shown side by side, and any of them can be hidden. A device
+  that falls asleep leaves the taskbar until it answers again (*Settings > Battery style >
+  Hide sleeping devices*, on by default; turn it off to keep it there, dimmed). Its last
+  reading stays in the hover card.
 - Hides itself while a fullscreen game or video is in front.
 - A small tray icon is kept for notifications; click it for history, right-click for the menu.
 - A single ~0.7 MB native exe written in Rust; no runtime to install. Only one copy runs at a time.
@@ -49,6 +52,7 @@ cable the dongle goes quiet, so the last level is shown in blue.
 |---|---|---|
 | Corsair HS80 RGB Wireless | receiver `1B1C:0A6B`, Bragi protocol | Tested |
 | Other Corsair wireless headsets (Virtuoso, Void V2, HS80 MAX, HS70, Void / Void Pro / Void Elite) | Bragi or Void protocol, receiver PIDs `0Axx` / `2Axx` | Same protocols, untested |
+| Fractal Scape | 2.4 GHz dongle `36BC:0001` or its USB cable `36BC:2001` | Tested on the dongle |
 | Bluetooth headsets and headphones | the level Windows shows in Settings (hands-free profile) | Tested with a Fractal Scape |
 
 A Bluetooth headset only shows while it is connected: Windows keeps its last level after it
@@ -62,7 +66,7 @@ disconnects. A Corsair receiver whose headset is off shows `--%`.
 3. Right-click it (or the tray icon) and tick **Settings > Start with Windows**.
 
 The right-click menu lists each mouse with its level (submenu: *Battery history...*,
-*Show on taskbar*), then *Refresh now*, *Settings* (battery style, level bar, dim sleeping mice,
+*Show on taskbar*), then *Refresh now*, *Settings* (battery style, level bar, hide / dim sleeping devices,
 low-battery alert, notify when fully charged, refresh interval, show on taskbar, start with
 Windows, reset position, open history folder) and *Exit*.
 
@@ -154,6 +158,7 @@ Protocol details come from community reverse engineering:
 - WLmouse: HaloBattery (MIT)
 - Pulsar: the Linux kernel `hid-pulsar` driver
 - Glorious: model list from [BatteryHub](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor)
+- Fractal Scape: protocol notes from BatteryHub's Fractal driver (from Fractal's Adjust Pro app)
 - Corsair: protocol notes from BatteryHub's Corsair driver, which credits
   [HeadsetControl](https://github.com/Sapd/HeadsetControl) and [ckb-next](https://github.com/ckb-next/ckb-next)
 - Attack Shark X3: [x3ctl](https://github.com/Elektrik1/x3ctl) and
